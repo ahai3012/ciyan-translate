@@ -11,14 +11,15 @@ import queue
 import sys
 import threading
 import tkinter as tk
-
-from pynput import keyboard
+from tkinter import messagebox
 
 from core.clipboard import ClipboardManager
-from core.config import load_config, needs_setup
+from core.config import DEFAULTS, load_config, needs_setup
 from core.detect import detect_direction, is_translatable
 from core.engine import build_engine
 from core.errors import EmptyTextError, TranslateError, TooLongTextError
+from core.global_hotkey import HotkeyError, SystemHotkey
+from core.hotkey import display_hotkey
 from core.single_instance import SingleInstance
 from ui.popup import ResultPopup
 from ui.settings import SettingsWindow
@@ -50,21 +51,38 @@ class App:
             on_record_end=self._on_record_end,
         )
         self.tray = TrayIcon(self._events)
-        self._hotkey_listener: keyboard.GlobalHotKeys | None = None
         self._translating = False  # 防止连按热键导致并发冲突
         self._recording = False  # 录制热键时忽略全局热键，避免误触发翻译
-        self._build_hotkeys()
+        self._hotkey = SystemHotkey(self._on_hotkey_trigger)
+        self._register_hotkey(self.config.get("hotkey", DEFAULTS["hotkey"]))
 
-    # ---------- 热键（仅翻译） ----------
-    def _build_hotkeys(self) -> None:
-        def on_normal() -> None:
-            if self._recording:  # 录制中：按下的组合键只用于录制，不触发翻译
-                return
-            self._events.put(("translate", None))
+    # ---------- 热键（系统级独占，优先于其他应用） ----------
+    def _on_hotkey_trigger(self) -> None:
+        # 运行在热键专属线程：只投递事件，不碰 tkinter
+        if self._recording:
+            return
+        self._events.put(("translate", None))
 
-        self._hotkey_listener = keyboard.GlobalHotKeys({
-            self.config.get("hotkey", "<ctrl>+<shift>+t"): on_normal,
-        })
+    def _register_hotkey(self, combo: str) -> None:
+        """注册热键；若被占用则回退默认组合，并提示用户。"""
+        try:
+            self._hotkey.register(combo)
+            return
+        except (HotkeyError, ValueError) as exc:
+            reason = exc.message if isinstance(exc, HotkeyError) else str(exc)
+        # 用户自定义键被占用：退回默认，保证工具仍可用
+        fallback = DEFAULTS["hotkey"]
+        try:
+            self._hotkey.register(fallback)
+            self._events.put((
+                "warning",
+                f"热键 {display_hotkey(combo)} {reason}，已临时改用默认键 {display_hotkey(fallback)}。请到设置里换一个。",
+            ))
+        except (HotkeyError, ValueError):
+            self._events.put((
+                "warning",
+                f"热键 {display_hotkey(combo)} {reason}，默认键也被占用。请关闭占用它的程序后重试。",
+            ))
 
     # ---------- 翻译链路 ----------
     def _translate(self) -> None:
@@ -116,22 +134,13 @@ class App:
     # ---------- 热键录制 ----------
     def _on_record_start(self) -> None:
         self._recording = True
-        # 暂停全局热键，否则它会拦截按键导致录制 Listener 收不到
-        if self._hotkey_listener is not None:
-            try:
-                self._hotkey_listener.stop()
-            except Exception:
-                pass
+        # 暂停系统级热键，否则它会截走按键导致录制 Listener 收不到
+        self._hotkey.unregister()
 
     def _on_record_end(self) -> None:
         self._recording = False
-        # 用（可能已更新的）配置重建全局热键；设置尚未保存时用原热键
-        self._build_hotkeys()
-        if self._hotkey_listener is not None:
-            try:
-                self._hotkey_listener.start()
-            except Exception:
-                pass
+        # 用当前配置重建；录制中用户可能按了 Esc 取消，故仍用原热键
+        self._register_hotkey(self.config.get("hotkey", DEFAULTS["hotkey"]))
 
     # ---------- 设置 ----------
     def _open_settings(self) -> None:
@@ -147,6 +156,9 @@ class App:
         # 引擎、浮窗位置、超时等可立即生效
         self.engine = build_engine(new_config)
         self.popup._position = new_config.get("window_position", "bottom-right")
+        # 热键改动需重新注册；录制时已暂停，这里按新配置恢复
+        self._hotkey.unregister()
+        self._register_hotkey(new_config.get("hotkey", DEFAULTS["hotkey"]))
 
     # ---------- 事件循环 ----------
     def _poll_events(self) -> None:
@@ -161,6 +173,9 @@ class App:
                     self.popup.show_error(*payload)
                 elif kind == "settings":
                     self._open_settings()
+                elif kind == "warning":
+                    # 主线程弹提示；messagebox 在此处不会阻塞事件队列太久
+                    self.root.after(0, lambda m=payload: messagebox.showwarning("热键提示", m))
                 elif kind == "quit":
                     self.stop()
                     return
@@ -169,9 +184,6 @@ class App:
         self.root.after(50, self._poll_events)
 
     def run(self) -> None:
-        if self._hotkey_listener is None:
-            raise RuntimeError("热键监听器未初始化")
-        self._hotkey_listener.start()
         self.tray.start()
         self.root.after(50, self._poll_events)
         # 首次运行（还没有保存过配置）自动打开设置面板；保存一次后不再弹出
@@ -187,11 +199,7 @@ class App:
         if getattr(self, "_stopped", False):
             return
         self._stopped = True
-        if self._hotkey_listener is not None:
-            try:
-                self._hotkey_listener.stop()
-            except Exception:
-                pass
+        self._hotkey.unregister()
         self.tray.stop()
         try:
             self.root.quit()

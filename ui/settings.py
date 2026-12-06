@@ -12,7 +12,7 @@ from pynput import keyboard
 
 from core import autostart
 from core.config import save_config
-from core.hotkey import display_hotkey, format_hotkey, pynput_key_name
+from core.hotkey import conflict_warning, display_hotkey, format_hotkey, pynput_key_name
 from core.settings_schema import FIELDS, Spec
 
 LIGHT_BG = "#F7F8FA"
@@ -247,6 +247,17 @@ class SettingsWindow:
             if updated.get(spec.key) != value and spec.restart_required:
                 self._restart_needed = True
             updated[spec.key] = value
+
+        # 独占式热键会截走组合键：仅当热键被改动时才提示冲突，不打扰未改动的用户
+        new_hotkey = updated.get("hotkey", "")
+        if new_hotkey != self.config.get("hotkey", ""):
+            warning = conflict_warning(new_hotkey)
+            if warning and not messagebox.askyesno(
+                "热键冲突提醒",
+                f"{warning}\n\n本工具会独占这个组合键。仍要保存吗？",
+                parent=self.window,
+            ):
+                return
 
         # 开机自启：Toggle 复选框直接改注册表
         try:

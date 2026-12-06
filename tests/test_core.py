@@ -23,7 +23,7 @@ from core.errors import (
     TimeoutError,
     TooLongTextError,
 )
-from core.hotkey import display_hotkey, format_hotkey
+from core.hotkey import conflict_warning, display_hotkey, format_hotkey
 
 
 class TestConfig(unittest.TestCase):
@@ -319,6 +319,41 @@ class TestErrors(unittest.TestCase):
     def test_too_long_message(self):
         err = TooLongTextError(5000)
         self.assertIn("5000", err.user_message)
+
+
+class TestHotkeyConflict(unittest.TestCase):
+    """系统级独占热键的解析与冲突提醒。"""
+
+    def test_parse_combo(self):
+        from core.global_hotkey import parse_combo
+
+        mods, vk = parse_combo("<ctrl>+<shift>+t")
+        self.assertEqual(vk, ord("T"))
+        self.assertTrue(mods & 0x0002)  # CTRL 标志
+        self.assertTrue(mods & 0x0004)  # SHIFT 标志
+        _, vk_alt_f4 = parse_combo("<alt>+<f4>")
+        self.assertEqual(vk_alt_f4, 0x73)  # VK_F4
+
+    def test_parse_combo_rejects_empty(self):
+        from core.global_hotkey import parse_combo
+
+        with self.assertRaises(ValueError):
+            parse_combo("")
+        with self.assertRaises(ValueError):
+            parse_combo("<ctrl>")  # 只有修饰键没有主键
+
+    def test_conflict_common_keys(self):
+        self.assertIsNotNone(conflict_warning("<ctrl>+c"))
+        self.assertIsNotNone(conflict_warning("<ctrl>+<shift>+t"))
+        self.assertIsNotNone(conflict_warning("<alt>+<f4>"))
+
+    def test_conflict_shift_letter(self):
+        self.assertIsNotNone(conflict_warning("<shift>+z"))
+        self.assertIsNotNone(conflict_warning("z"))  # 无修饰键
+
+    def test_conflict_safe_combo(self):
+        self.assertIsNone(conflict_warning("<ctrl>+<shift>+alt>+t"))
+        self.assertIsNone(conflict_warning("<ctrl>+<f9>"))
 
 
 if __name__ == "__main__":

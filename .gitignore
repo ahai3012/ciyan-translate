@@ -1,0 +1,25 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# PyInstaller 打包产物（体积大，不放仓库）
+build/
+dist/
+*.spec
+
+# 本地配置（可能含 API Key / 个人热键）
+config.json
+
+# PyCharm 项目配置（含个人路径，不应进仓库）
+.idea/
+
+# 系统文件
+Thumbs.db
+desktop.ini
+.DS_Store

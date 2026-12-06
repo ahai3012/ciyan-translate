@@ -1,0 +1,11 @@
+{
+  "_说明": "复制本文件为 config.json 后按需修改；配置热键、翻译引擎与浮窗行为。",
+  "hotkey": "<ctrl>+<shift>+t",
+  "engine": "mymemory",
+  "deepl_api_key": "",
+  "deepl_api_url": "https://api-free.deepl.com/v2/translate",
+  "timeout": 5,
+  "max_chars": 5000,
+  "window_position": "bottom-right",
+  "_engine说明": "mymemory=免费无需Key(默认,约5000字符/天); deepl=DeepL API Free(需填 deepl_api_key 或环境变量 DEEPL_API_KEY); mock=本地模拟(仅验证流程)"
+}

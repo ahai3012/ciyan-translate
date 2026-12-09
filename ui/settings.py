@@ -12,7 +12,9 @@ from pynput import keyboard
 
 from core import autostart
 from core.config import save_config
-from core.hotkey import conflict_warning, display_hotkey, format_hotkey, pynput_key_name
+from core.hotkey import (
+    conflict_warning, display_hotkey, format_hotkey, is_modifier, pynput_key_name,
+)
 from core.settings_schema import FIELDS, Spec
 
 LIGHT_BG = "#F7F8FA"
@@ -139,7 +141,7 @@ class SettingsWindow:
             self.root.after(0, lambda: self._finish_record(None))
             return
         self._record_parts.add(part)
-        if part not in {k for k in ("<ctrl>", "<shift>", "<alt>", "<cmd>")}:
+        if not is_modifier(part):
             combo = format_hotkey(self._record_parts)
             self.root.after(0, lambda c=combo: self._finish_record(c))
 

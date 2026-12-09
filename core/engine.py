@@ -104,20 +104,54 @@ class MockEngine:
 
 
 class MyMemoryEngine:
-    """MyMemory 免费翻译接口：无需 Key，匿名额度约 5000 字符/天。"""
+    """MyMemory 免费翻译接口：无需 Key，匿名额度约 5000 字符/天。
+
+    接口单次请求上限 500 字符，超过会返回 403 + QUERY LENGTH LIMIT EXCEEDED。
+    这里自动按换行/句号切成多段分别翻译再拼回，对用户透明。
+    """
 
     API_URL = "https://api.mymemory.translated.net/get"
+    MAX_CHARS_PER_REQUEST = 500
 
     def __init__(self, api_url: str = API_URL, timeout: int = 5, retries: int = 1) -> None:
         self.api_url = api_url
         self.timeout = timeout
         self.retries = retries
 
-    def translate(self, text: str, source_lang: str, target_lang: str) -> str:
-        langpair = (
-            f"{'zh-CN' if source_lang == 'ZH' else 'en'}|"
-            f"{'zh-CN' if target_lang == 'ZH' else 'en'}"
-        )
+    @staticmethod
+    def _split_text(text: str, limit: int) -> list[str]:
+        """按换行/空格/句号优先切分，每段不超过 limit 字符。"""
+        if len(text) <= limit:
+            return [text]
+
+        chunks: list[str] = []
+        current = ""
+        # 按换行逐行处理，保留换行结构
+        lines = text.split("\n")
+        for index, line in enumerate(lines):
+            last_line = index == len(lines) - 1
+            segment = line if last_line else line + "\n"
+            # 单行就超限：按空格/标点再切，最后才硬切
+            while len(segment) > limit:
+                head = segment[:limit]
+                # 优先在末尾附近的空格/标点处断开，避免切断单词
+                cut = max(head.rfind(" "), head.rfind("."), head.rfind(","))
+                if cut < limit // 2:
+                    cut = limit - 1
+                piece, segment = segment[:cut + 1], segment[cut + 1:]
+                if current:
+                    chunks.append(current)
+                    current = ""
+                chunks.append(piece)
+            if current and len(current) + len(segment) > limit:
+                chunks.append(current)
+                current = ""
+            current += segment
+        if current:
+            chunks.append(current)
+        return chunks
+
+    def _translate_once(self, text: str, langpair: str) -> str:
         response = _request_with_retry(
             lambda: _session.get(
                 self.api_url,
@@ -130,12 +164,26 @@ class MyMemoryEngine:
         data = _parse_json(response)
         if data.get("quotaFinished"):
             raise ApiError("免费翻译额度已用完（约 5000 字符/天），请稍后再试")
-        if data.get("responseStatus") not in (200, "200"):
-            raise ApiError(f"翻译服务返回状态 {data.get('responseStatus')}")
+        status = str(data.get("responseStatus"))
+        if status != "200":
+            detail = str(data.get("responseDetails") or "")
+            if "QUERY LENGTH" in detail.upper():
+                raise ApiError("这段文本超过翻译接口单次上限，请缩短后重试")
+            if "QUOTA" in detail.upper() or "LIMIT" in detail.upper():
+                raise ApiError("免费翻译额度已用完（约 5000 字符/天），请稍后再试")
+            raise ApiError(f"翻译服务返回状态 {status}" + (f"：{detail[:120]}" if detail else ""))
         translated = (data.get("responseData") or {}).get("translatedText")
         if not translated:
             raise EmptyResultError()
         return str(translated)
+
+    def translate(self, text: str, source_lang: str, target_lang: str) -> str:
+        langpair = (
+            f"{'zh-CN' if source_lang == 'ZH' else 'en'}|"
+            f"{'zh-CN' if target_lang == 'ZH' else 'en'}"
+        )
+        chunks = self._split_text(text, self.MAX_CHARS_PER_REQUEST)
+        return "".join(self._translate_once(chunk, langpair) for chunk in chunks)
 
 
 class DeepLEngine:

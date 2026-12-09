@@ -27,10 +27,14 @@ from .errors import CaptureError, EmptyTextError, NonTextClipboardError
 _TEXT_FORMATS = (win32con.CF_UNICODETEXT, win32con.CF_TEXT, win32con.CF_OEMTEXT)
 _NON_TEXT_FORMATS = {
     win32con.CF_BITMAP: "图片",
-    win32con.CF_HDROP: "文件",
-    0x0082: "图片",  # CF_DIB
-    0x0009: "图片",  # CF_DIB 备份
-    0x000F: "增强图元文件",
+    win32con.CF_DIB: "图片",          # 截图工具最常见格式
+    win32con.CF_DIBV5: "图片",
+    win32con.CF_TIFF: "图片",
+    win32con.CF_METAFILEPICT: "图片",
+    win32con.CF_ENHMETAFILE: "增强图元文件",  # 14，注意不是 15
+    win32con.CF_HDROP: "文件",        # 15
+    win32con.CF_DSPBITMAP: "图片",    # 130
+    0x0009: "图片",  # CF_PALETTE，位图调色板，通常伴随图片出现
 }
 # 超过此长度的文本不读取，避免超大剪贴板卡死
 _MAX_TEXT_CHARS = 200_000

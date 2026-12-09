@@ -214,6 +214,7 @@ def selftest(config: dict) -> int:
         ("The build failed due to a missing dependency", ("EN", "ZH")),
         ("构建失败，缺少依赖", ("ZH", "EN")),
         ("中英 mixed text", ("ZH", "EN")),
+        ("English text with 2027年1月21日 inside", ("EN", "ZH")),
     ]
     for text, expected in cases:
         actual = detect_direction(text)

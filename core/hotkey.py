@@ -5,8 +5,13 @@ _ORDER = {"<ctrl>": 0, "<shift>": 1, "<alt>": 2, "<cmd>": 3}
 _MODIFIERS = set(_ORDER)
 
 # pynput Key 对象 -> pynput 键名
+# Windows 上 pynput 常把修饰键报告成带左右后缀的名字（如 alt_l / shift_r），
+# 这些都要归一到同一个修饰键，否则录制时会把 Alt、Ctrl 等直接丢掉。
 _PYNPUT_KEYS = {
-    "ctrl": "<ctrl>", "shift": "<shift>", "alt": "<alt>", "cmd": "<cmd>",
+    "ctrl": "<ctrl>", "ctrl_l": "<ctrl>", "ctrl_r": "<ctrl>",
+    "shift": "<shift>", "shift_l": "<shift>", "shift_r": "<shift>",
+    "alt": "<alt>", "alt_l": "<alt>", "alt_r": "<alt>", "alt_gr": "<alt>",
+    "cmd": "<cmd>", "cmd_l": "<cmd>", "cmd_r": "<cmd>",
     "space": "<space>", "enter": "<enter>", "tab": "<tab>", "backspace": "<backspace>",
     "delete": "<del>", "esc": "<esc>", "up": "<up>", "down": "<down>",
     "left": "<left>", "right": "<right>", "home": "<home>", "end": "<end>",
@@ -19,6 +24,11 @@ def format_hotkey(parts: set[str]) -> str:
     mods = sorted((p for p in parts if p in _MODIFIERS), key=lambda x: _ORDER[x])
     keys = sorted(p for p in parts if p not in _MODIFIERS)
     return "+".join(mods + keys)
+
+
+def is_modifier(part: str) -> bool:
+    """判断一段键名是否为修饰键（用于录制时决定何时收尾）。"""
+    return part in _MODIFIERS
 
 
 def display_hotkey(combo: str) -> str:

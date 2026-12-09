@@ -23,7 +23,9 @@ from core.errors import (
     TimeoutError,
     TooLongTextError,
 )
-from core.hotkey import conflict_warning, display_hotkey, format_hotkey
+from core.hotkey import (
+    conflict_warning, display_hotkey, format_hotkey, is_modifier, pynput_key_name,
+)
 
 
 class TestConfig(unittest.TestCase):
@@ -104,6 +106,19 @@ class TestDetect(unittest.TestCase):
     def test_mixed_defaults_to_english_target(self):
         self.assertEqual(detect_direction("构建 failed"), ("ZH", "EN"))
 
+    def test_english_with_chinese_date_not_misdetected(self):
+        """回归：英文里夹 2027年1月21日 曾因含汉字被误判为中翻英。"""
+        text = (
+            "to enable two-factor authentication as an additional security measure. "
+            "Your activity on GitHub includes you in this requirement. You will need "
+            "to enable two-factor authentication on your account before2027年1月21日, "
+            "or be restricted from account actions."
+        )
+        self.assertEqual(detect_direction(text), ("EN", "ZH"))
+
+    def test_short_english_with_chinese_word(self):
+        self.assertEqual(detect_direction("Please use 中文 mode"), ("EN", "ZH"))
+
     def test_translatable_filter(self):
         self.assertTrue(is_translatable("hello"))
         self.assertTrue(is_translatable("中文"))
@@ -112,6 +127,59 @@ class TestDetect(unittest.TestCase):
 
 
 class TestEngine(unittest.TestCase):
+    def test_split_text_short_unchanged(self):
+        self.assertEqual(MyMemoryEngine._split_text("hello world", 500), ["hello world"])
+
+    def test_split_text_preserves_content_and_respects_limit(self):
+        text = "line one is here\n" + "a" * 600 + "\nlast line"
+        chunks = MyMemoryEngine._split_text(text, 500)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(len(c) <= 500 for c in chunks))
+        self.assertEqual("".join(chunks), text)  # 一个字符都不能丢
+
+    def test_split_text_breaks_at_space(self):
+        text = ("word " * 150).strip()
+        chunks = MyMemoryEngine._split_text(text, 100)
+        self.assertTrue(all(len(c) <= 100 for c in chunks))
+        self.assertEqual("".join(chunks).replace(" ", ""), text.replace(" ", ""))
+
+    def test_mymemory_chunked_translation(self):
+        """长文本必须分多次请求，并把各段译文按顺序拼回。"""
+        from unittest.mock import patch
+
+        eng = MyMemoryEngine(timeout=5)
+        text = ("a" * 400 + "\n") * 3  # 约 1200 字符，切 3 段
+        seen: list[str] = []
+
+        def fake_once(chunk: str, langpair: str) -> str:
+            seen.append(chunk)
+            return f"[{len(chunk)}]"
+
+        with patch.object(eng, "_translate_once", side_effect=fake_once):
+            result = eng.translate(text, "EN", "ZH")
+
+        self.assertEqual(len(seen), 3)
+        self.assertTrue(all(len(c) <= eng.MAX_CHARS_PER_REQUEST for c in seen))
+        self.assertEqual(result, "".join(f"[{len(c)}]" for c in seen))
+
+    def test_mymemory_length_error_is_human_readable(self):
+        """接口 403 + QUERY LENGTH 必须转成用户能看懂的提示。"""
+        from unittest.mock import MagicMock, patch
+
+        eng = MyMemoryEngine(timeout=5)
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {
+            "responseStatus": "403",
+            "responseDetails": "QUERY LENGTH LIMIT EXCEEDED. MAX ALLOWED QUERY : 500 CHARS",
+            "responseData": {},
+        }
+        with patch("core.engine._request_with_retry", return_value=resp):
+            with self.assertRaises(ApiError) as ctx:
+                eng.translate("hello", "EN", "ZH")
+        self.assertIn("超过翻译接口单次上限", str(ctx.exception))
+        self.assertNotIn("403", str(ctx.exception))
+
     def test_mock(self):
         result = MockEngine().translate("hello", "EN", "ZH")
         self.assertIn("EN→ZH", result)
@@ -214,6 +282,44 @@ class TestHotkey(unittest.TestCase):
         self.assertEqual(display_hotkey("<ctrl>+<shift>+t"), "Ctrl + Shift + T")
         self.assertEqual(display_hotkey("<ctrl>+<alt>+f5"), "Ctrl + Alt + F5")
 
+    def test_pynput_key_name_sided_modifiers(self):
+        """Windows 上 pynput 常把修饰键报告成 alt_l/shift_l 等，必须归一。"""
+        class Key:
+            def __init__(self, name=None, char=None):
+                self.name, self.char = name, char
+
+        for name in ("alt", "alt_l", "alt_r", "alt_gr"):
+            self.assertEqual(pynput_key_name(Key(name=name)), "<alt>")
+        for name in ("shift", "shift_l", "shift_r"):
+            self.assertEqual(pynput_key_name(Key(name=name)), "<shift>")
+        for name in ("ctrl", "ctrl_l", "ctrl_r"):
+            self.assertEqual(pynput_key_name(Key(name=name)), "<ctrl>")
+        for name in ("cmd", "cmd_l", "cmd_r"):
+            self.assertEqual(pynput_key_name(Key(name=name)), "<cmd>")
+
+        self.assertEqual(pynput_key_name(Key(char="Z")), "z")
+        self.assertEqual(pynput_key_name(Key(name="f5")), "<f5>")
+        self.assertIsNone(pynput_key_name(Key(char=" ")))
+        self.assertIsNone(pynput_key_name(Key(name="unknown")))
+
+    def test_is_modifier(self):
+        self.assertTrue(is_modifier("<alt>"))
+        self.assertFalse(is_modifier("z"))
+        self.assertFalse(is_modifier("<f5>"))
+
+    def test_record_combo_shift_alt_z(self):
+        """回归：Shift+Alt+Z 曾因 alt_l 未映射而录成 Shift+Z。"""
+        class Key:
+            def __init__(self, name=None, char=None):
+                self.name, self.char = name, char
+
+        parts = set()
+        for key in (Key(name="shift"), Key(name="alt_l"), Key(char="Z")):
+            part = pynput_key_name(key)
+            self.assertIsNotNone(part)
+            parts.add(part)
+        self.assertEqual(format_hotkey(parts), "<shift>+<alt>+z")
+
 
 class TestClipboard(unittest.TestCase):
     """所有测试用 setUp/tearDown 保护用户真实剪贴板，测完还原。"""
@@ -313,6 +419,28 @@ class TestClipboard(unittest.TestCase):
             with self.assertRaises(NonTextClipboardError):
                 mgr.capture()
         mocked_copy.assert_not_called()
+
+    def test_capture_refuses_dib_screenshot(self):
+        """回归：CF_DIB/DIBV5 截图曾因漏识别而被 Ctrl+C 覆盖且无法还原。"""
+        from unittest.mock import patch
+        from core.errors import NonTextClipboardError
+
+        mgr = self._mgr
+        for fmt in (win32con.CF_DIB, win32con.CF_DIBV5):
+            with patch.object(mgr, "_read_formats", return_value={fmt}), \
+                 patch.object(mgr, "_simulate_copy") as mocked_copy:
+                with self.assertRaises(NonTextClipboardError):
+                    mgr.capture()
+            mocked_copy.assert_not_called()
+
+    def test_non_text_kind_labels(self):
+        """格式标签正确：文件不能被写重的条目覆盖成增强图元文件。"""
+        kind = ClipboardManager._non_text_kind
+        self.assertEqual(kind({win32con.CF_HDROP}), "文件")
+        self.assertEqual(kind({win32con.CF_ENHMETAFILE}), "增强图元文件")
+        self.assertEqual(kind({win32con.CF_DIB}), "图片")
+        self.assertEqual(kind({win32con.CF_DIBV5}), "图片")
+        self.assertIsNone(kind({win32con.CF_UNICODETEXT}))
 
 
 class TestErrors(unittest.TestCase):
